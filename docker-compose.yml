@@ -1,0 +1,112 @@
+
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: docsearch-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docsearch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docsearch123}
+      POSTGRES_DB: ${POSTGRES_DB:-docsearch}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - docsearch-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docsearch"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: docsearch-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - docsearch-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.5
+    container_name: docsearch-meilisearch
+    environment:
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-masterKey123456}
+      MEILI_ENV: ${MEILI_ENV:-development}
+    ports:
+      - "7700:7700"
+    volumes:
+      - meilisearch_data:/meili_data
+    networks:
+      - docsearch-network
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--spider", "http://localhost:7700/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: docsearch-backend
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-docsearch}:${POSTGRES_PASSWORD:-docsearch123}@postgres:5432/${POSTGRES_DB:-docsearch}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672/
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-masterKey123456}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - pdf_storage:/app/storage
+    depends_on:
+      - postgres
+      - rabbitmq
+      - meilisearch
+    networks:
+      - docsearch-network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    container_name: docsearch-worker
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672/
+      MEILISEARCH_URL: http://meilisearch:7700
+      MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-masterKey123456}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-docsearch}:${POSTGRES_PASSWORD:-docsearch123}@postgres:5432/${POSTGRES_DB:-docsearch}?sslmode=disable
+    volumes:
+      - pdf_storage:/app/storage
+    depends_on:
+      - postgres
+      - rabbitmq
+      - meilisearch
+    networks:
+      - docsearch-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  meilisearch_data:
+  pdf_storage:
+
+networks:
+  docsearch-network:
+    driver: bridge
